@@ -9,23 +9,20 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: PixAI-Proxy-Finder
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-      - name: Set up Java
+      - name: Set up Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
+      - name: Build with Gradle 8.9
+        uses: gradle/gradle-build-action@v3
         with:
           gradle-version: "8.9"
-      - name: Build debug APK
-        run: gradle assembleDebug
+          arguments: assembleDebug
+          build-root-directory: PixAI-Proxy-Finder
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
