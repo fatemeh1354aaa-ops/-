@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#160d2b">
+  <title>PixAI VPN | دستیار هوشمند</title>
+  <style>
+    :root{color-scheme:dark;--bg:#10091d;--panel:#1b1230;--panel2:#24183d;--purple:#9562ff;--text:#f7f2ff;--muted:#b9aaca;--line:#392852}
+    *{box-sizing:border-box}body{margin:0;background:radial-gradient(circle at 85% 0,#352052 0,transparent 35%),var(--bg);color:var(--text);font-family:Tahoma,Arial,sans-serif;min-height:100vh}
+    .app{max-width:850px;margin:auto;padding:20px;min-height:100vh;display:flex;flex-direction:column}
+    header{display:flex;align-items:center;gap:12px;padding:12px 4px 20px;border-bottom:1px solid var(--line)}
+    .logo{width:46px;height:46px;border-radius:15px;background:linear-gradient(135deg,#a77aff,#6032bd);display:grid;place-items:center;font-size:23px}
+    h1{font-size:20px;margin:0 0 5px}header p{margin:0;color:var(--muted);font-size:12px}
+    #status{margin-right:auto;font-size:11px;color:#b9f4d0;background:#183628;padding:7px 10px;border-radius:20px}
+    #chat{flex:1;display:flex;flex-direction:column;gap:13px;padding:22px 0;overflow:auto}
+    .msg{max-width:88%;padding:13px 15px;border-radius:17px;line-height:1.9;white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px}
+    .bot{align-self:flex-start;background:var(--panel2);border:1px solid var(--line);border-bottom-right-radius:5px}
+    .user{align-self:flex-end;background:#633bb2;border-bottom-left-radius:5px}
+    .composer{position:sticky;bottom:0;background:linear-gradient(transparent,var(--bg) 20%);padding:12px 0 6px}
+    .entry{display:flex;gap:9px;background:var(--panel);border:1px solid var(--line);padding:8px;border-radius:18px}
+    textarea{flex:1;resize:none;min-height:46px;max-height:140px;border:0;outline:0;background:transparent;color:var(--text);font:14px Tahoma;line-height:1.7;padding:10px}
+    button{border:0;border-radius:13px;background:var(--purple);color:white;padding:0 18px;font: bold 14px Tahoma;cursor:pointer}
+    button:disabled{opacity:.5;cursor:wait}.hint{font-size:11px;color:var(--muted);text-align:center;margin:9px 0}
+    .chips{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}.chip{background:#211638;border:1px solid var(--line);color:#e8dcff;border-radius:30px;padding:8px 11px;font-size:12px;cursor:pointer}
+    @media(max-width:600px){.app{padding:14px}.msg{max-width:94%}h1{font-size:18px}}
+  </style>
+</head>
+<body>
+  <main class="app">
+    <header>
+      <div class="logo">✦</div>
+      <div><h1>PixAI VPN</h1><p>دستیار هوشمند شبکه و پیکربندی</p></div>
+      <span id="status">در حال بررسی…</span>
+    </header>
+    <section id="chat" aria-live="polite">
+      <div class="msg bot">سلام! من دستیار هوشمند PixAI هستم. دربارهٔ مفاهیم شبکه و تنظیمات سرور خودت هر سؤالی داری بپرس. 🌙
+      
+برای شروع می‌تونی یکی از موضوع‌های زیر رو انتخاب کنی:</div>
+      <div class="chips">
+        <button class="chip" data-text="فرق VLESS و VMess چیه؟">VLESS یا VMess؟</button>
+        <button class="chip" data-text="برای سرور شخصی خودم چه اطلاعاتی برای تنظیم اتصال لازم دارم؟">تنظیم سرور شخصی</button>
+        <button class="chip" data-text="مفهوم TLS و Reality رو ساده توضیح بده.">TLS و Reality</button>
+      </div>
+    </section>
+    <form class="composer" id="form">
+      <div class="entry">
+        <textarea id="input" placeholder="پیامت رو بنویس…" maxlength="3000" rows="1" required></textarea>
+        <button id="send" type="submit">ارسال</button>
+      </div>
+      <p class="hint">پاسخ‌ها با مدل زبانی تولید می‌شوند؛ اطلاعات محرمانهٔ سرورت را وارد نکن.</p>
+    </form>
+  </main>
+  <script>
+    const chat = document.getElementById("chat");
+    const form = document.getElementById("form");
+    const input = document.getElementById("input");
+    const send = document.getElementById("send");
+    const statusEl = document.getElementById("status");
+    const history = [];
+    function addMessage(text, role) {
+      const node = document.createElement("div");
+      node.className = "msg " + role;
+      node.textContent = text;
+      chat.appendChild(node);
+      chat.scrollTop = chat.scrollHeight;
+    }
+    async function check() {
+      try {
+        const r = await fetch("/health");
+        const d = await r.json();
+        statusEl.textContent = d.ai ? "هوش مصنوعی آماده" : "اتصال AI فعال نیست";
+        if (!d.ai) statusEl.style.color = "#ffd1a8";
+      } catch { statusEl.textContent = "وضعیت نامشخص"; }
+    }
+    async function sendMessage(text) {
+      const value = text.trim();
+      if (!value || send.disabled) return;
+      addMessage(value, "user");
+      history.push({role:"user",content:value});
+      input.value = "";
+      send.disabled = true;
+      send.textContent = "…";
+      const wait = document.createElement("div");
+      wait.className = "msg bot";
+      wait.textContent = "دارم فکر می‌کنم…";
+      chat.appendChild(wait);
+      try {
+        const response = await fetch("/api/chat", {
+          method:"POST",
+          headers:{"content-type":"application/json"},
+          body:JSON.stringify({messages:history})
+        });
+        const data = await response.json();
+        wait.remove();
+        if (!response.ok) throw new Error(data.error || "خطای نامشخص");
+        history.push({role:"assistant",content:data.answer});
+        addMessage(data.answer,"bot");
+      } catch (error) {
+        wait.remove();
+        addMessage(error.message || "ارتباط برقرار نشد. دوباره تلاش کن.","bot");
+        history.pop();
+      } finally {
+        send.disabled = false;
+        send.textContent = "ارسال";
+        input.focus();
+      }
+    }
+    form.addEventListener("submit", e => {e.preventDefault();sendMessage(input.value);});
+    input.addEventListener("keydown", e => {if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();form.requestSubmit();}});
+    document.querySelectorAll("[data-text]").forEach(b=>b.addEventListener("click",()=>sendMessage(b.dataset.text)));
+    check();
+  </script>
+</body>
+</html>
