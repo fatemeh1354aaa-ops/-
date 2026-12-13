@@ -5,40 +5,42 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
 import java.net.HttpURLConnection
+import java.net.InetSocketAddress
+import java.net.Proxy
 import java.net.URL
 import java.util.Locale
+import kotlin.math.max
 
 private val Purple = Color(0xFF8B5CF6)
 private val Background = Color(0xFF120D1F)
-private val SurfaceDark = Color(0xFF211832)
-private val Muted = Color(0xFFB8AFC9)
+private val Panel = Color(0xFF241A36)
+private val Muted = Color(0xFFC5BBD6)
 
-data class ProbeResult(
-    val url: String,
+data class ProxyTest(
     val latencyMs: Long,
     val downloadMbps: Double,
-    val bytes: Long,
-    val ok: Boolean,
-    val note: String
+    val downloadBytes: Long,
+    val uploadMbps: Double?,
+    val httpCode: Int,
+    val detail: String
 )
 
 class MainActivity : ComponentActivity() {
@@ -50,155 +52,253 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun PixAiApp() {
-    var target by remember { mutableStateOf("") }
+    var host by remember { mutableStateOf("") }
+    var port by remember { mutableStateOf("8080") }
+    var downloadUrl by remember { mutableStateOf("https://speed.cloudflare.com/__down?bytes=5000000") }
+    var uploadUrl by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
-    var status by remember { mutableStateOf("آدرس سرور مجاز را وارد کن.") }
-    var result by remember { mutableStateOf<ProbeResult?>(null) }
+    var status by remember { mutableStateOf("برای شروع، آدرس و پورت پراکسی مجاز خودت را وارد کن.") }
+    var result by remember { mutableStateOf<ProxyTest?>(null) }
+    var config by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
 
-    MaterialTheme(colorScheme = darkColorScheme(
-        primary = Purple,
-        background = Background,
-        surface = SurfaceDark
-    )) {
+    MaterialTheme(colorScheme = darkColorScheme(primary = Purple, background = Background, surface = Panel)) {
         Column(
-            Modifier.fillMaxSize().background(Background).padding(20.dp)
+            Modifier.fillMaxSize().background(Background).verticalScroll(rememberScrollState()).padding(18.dp)
         ) {
             Text("PixAI", color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Black)
-            Text("PROXY FINDER  •  ابزار آزمایش اتصال", color = Muted, fontSize = 12.sp)
-            Spacer(Modifier.height(24.dp))
+            Text("PROXY FINDER  •  ابزار تست پراکسی HTTP", color = Muted, fontSize = 12.sp)
+            Spacer(Modifier.height(20.dp))
 
-            Card(colors = CardDefaults.cardColors(containerColor = SurfaceDark),
-                shape = RoundedCornerShape(20.dp)) {
+            Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(20.dp)) {
                 Column(Modifier.padding(16.dp)) {
-                    Text("آزمایش سرور", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                    Text("مشخصات پراکسی مجاز", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(10.dp))
+                    Field(host, { host = it }, "دامنه یا IP پراکسی")
                     Spacer(Modifier.height(8.dp))
-                    Text("نشانی کامل HTTP یا HTTPS سروری را وارد کن که اجازهٔ آزمایش آن را داری. برای سنجش دانلود، بهتر است نشانی یک فایل آزمایشی بزرگ باشد.", color = Muted, fontSize = 13.sp)
-                    Spacer(Modifier.height(14.dp))
-                    OutlinedTextField(
-                        value = target,
-                        onValueChange = { target = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                        label = { Text("مثلاً https://your-server.example/test.bin") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedTextColor = Color.White,
-                            unfocusedTextColor = Color.White,
-                            focusedBorderColor = Purple,
-                            unfocusedBorderColor = Muted,
-                            focusedLabelColor = Purple,
-                            unfocusedLabelColor = Muted
-                        )
-                    )
-                    Spacer(Modifier.height(14.dp))
+                    Field(port, { port = it.filter(Char::isDigit).take(5) }, "پورت")
+                    Spacer(Modifier.height(8.dp))
+                    Field(downloadUrl, { downloadUrl = it }, "نشانی فایل تست دانلود")
+                    Spacer(Modifier.height(8.dp))
+                    Field(uploadUrl, { uploadUrl = it }, "نشانی تست آپلود (اختیاری؛ متعلق به خودت)")
+                    Spacer(Modifier.height(12.dp))
                     Button(
                         onClick = {
-                            val input = target.trim()
-                            if (busy) return@Button
-                            val parsed = runCatching { URL(input) }.getOrNull()
-                            if (parsed == null || parsed.protocol !in listOf("http", "https") || parsed.host.isNullOrBlank()) {
-                                status = "نشانی معتبر HTTP یا HTTPS وارد کن."
+                            val cleanHost = host.trim()
+                            val p = port.toIntOrNull()
+                            val dUrl = runCatching { URL(downloadUrl.trim()) }.getOrNull()
+                            val uText = uploadUrl.trim()
+                            val uUrl = if (uText.isBlank()) null else runCatching { URL(uText) }.getOrNull()
+                            if (cleanHost.isBlank() || p == null || p !in 1..65535) {
+                                status = "دامنه/IP و پورت معتبر وارد کن."
+                                return@Button
+                            }
+                            if (dUrl == null || dUrl.protocol !in listOf("http", "https") || dUrl.host.isBlank()) {
+                                status = "نشانی دانلود باید HTTP یا HTTPS معتبر باشد."
+                                return@Button
+                            }
+                            if (uText.isNotBlank() && (uUrl == null || uUrl.protocol !in listOf("http", "https") || uUrl.host.isBlank())) {
+                                status = "نشانی آپلود معتبر نیست."
                                 return@Button
                             }
                             busy = true
                             result = null
-                            status = "در حال اتصال و اندازه‌گیری..."
+                            config = ""
+                            status = "در حال آزمایش اتصال از مسیر پراکسی..."
                             scope.launch {
-                                val tested = withContext(Dispatchers.IO) { runProbe(input) }
+                                val tested = withContext(Dispatchers.IO) {
+                                    testProxy(cleanHost, p, dUrl.toString(), uUrl?.toString())
+                                }
                                 result = tested
-                                status = if (tested.ok) "آزمایش تمام شد." else tested.note
+                                status = tested.detail
                                 busy = false
+                                if (tested.httpCode in 200..299) {
+                                    config = buildV2RayConfig(cleanHost, p)
+                                }
                             }
                         },
                         enabled = !busy,
                         modifier = Modifier.fillMaxWidth(),
                         colors = ButtonDefaults.buttonColors(containerColor = Purple),
                         shape = RoundedCornerShape(14.dp)
-                    ) {
-                        Text(if (busy) "در حال آزمایش..." else "شروع تست واقعی")
+                    ) { Text(if (busy) "در حال تست واقعی..." else "تست پراکسی و سرعت") }
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
+            Text(status, color = Muted, fontSize = 13.sp)
+            result?.let { r ->
+                Spacer(Modifier.height(12.dp))
+                Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(18.dp)) {
+                    Column(Modifier.padding(16.dp)) {
+                        Text("نتیجهٔ تست", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                        Metric("زمان پاسخ از مسیر پراکسی", "${r.latencyMs} ms")
+                        Metric("سرعت دانلود", String.format(Locale.US, "%.2f Mbps", r.downloadMbps))
+                        Metric("حجم دریافت‌شده", "${r.downloadBytes} bytes")
+                        Metric("کد HTTP", r.httpCode.toString())
+                        Metric("سرعت آپلود", r.uploadMbps?.let { String.format(Locale.US, "%.2f Mbps", it) } ?: "تست نشده")
+                        Text("سرعت دانلود از URL انتخابی و از داخل پراکسی اندازه‌گیری شده است؛ این عدد سرعت کل شبکه یا تضمین ناشناس‌بودن نیست.", color = Muted, fontSize = 11.sp)
                     }
                 }
             }
 
-            Spacer(Modifier.height(16.dp))
-            Text(status, color = Muted, fontSize = 13.sp)
-            Spacer(Modifier.height(12.dp))
-
-            result?.let { r ->
-                Card(colors = CardDefaults.cardColors(containerColor = SurfaceDark),
-                    shape = RoundedCornerShape(20.dp)) {
+            if (config.isNotBlank()) {
+                Spacer(Modifier.height(14.dp))
+                Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(18.dp)) {
                     Column(Modifier.padding(16.dp)) {
-                        Text(if (r.ok) "✓ اتصال برقرار شد" else "✕ اتصال ناموفق",
-                            color = if (r.ok) Color(0xFF86EFAC) else Color(0xFFFCA5A5),
-                            fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                        Spacer(Modifier.height(12.dp))
-                        Metric("زمان پاسخ", "${r.latencyMs} ms")
-                        Metric("سرعت دریافت", String.format(Locale.US, "%.2f Mbps", r.downloadMbps))
-                        Metric("داده دریافت‌شده", "${r.bytes} bytes")
+                        Text("کانفیگ JSON برای V2RayNG", color = Color.White, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.height(8.dp))
-                        Text("سرعت فقط برای همین درخواست و همین مسیر اندازه‌گیری شده و لزوماً سرعت کل پراکسی نیست.", color = Muted, fontSize = 11.sp)
-                        Spacer(Modifier.height(12.dp))
-                        OutlinedButton(onClick = {
-                            clipboard.setText(AnnotatedString(r.url))
-                        }, modifier = Modifier.fillMaxWidth()) {
-                            Text("کپی نشانی")
+                        Text("این کانفیگ فقط برای پراکسی HTTP واردشده ساخته شده؛ اگر میزبان واقعاً پراکسی HTTP نباشد، اتصال برقرار نمی‌شود.", color = Muted, fontSize = 12.sp)
+                        Spacer(Modifier.height(10.dp))
+                        OutlinedButton(onClick = { clipboard.setText(AnnotatedString(config)) }, modifier = Modifier.fillMaxWidth()) {
+                            Text("کپی کانفیگ کامل JSON")
                         }
                     }
                 }
             }
 
-            Spacer(Modifier.height(18.dp))
-            Text("راهنما", color = Color.White, fontWeight = FontWeight.Bold)
-            Text("این نسخه IP تصادفی اینترنت را اسکن نمی‌کند. IP حدسی ممکن است متعلق به دیگران باشد. برای تست دقیق‌تر، یک endpoint آزمایشی تحت مالکیت خودت وارد کن.", color = Muted, fontSize = 12.sp)
+            Spacer(Modifier.height(16.dp))
+            Text("نکات مهم", color = Color.White, fontWeight = FontWeight.Bold)
+            Text(
+                "• فقط سرورهایی را آزمایش کن که مالکشان هستی یا مجوز تست داری.\n" +
+                "• این برنامه IP تصادفی اینترنت را اسکن یا پراکسی ناشناس دیگران را جمع‌آوری نمی‌کند.\n" +
+                "• آدرس DNS مثل 1.1.1.1 به‌تنهایی پراکسی HTTP نیست.\n" +
+                "• برای آپلود، باید endpoint دریافت فایل روی سرور خودت داشته باشی.",
+                color = Muted, fontSize = 12.sp
+            )
+            Spacer(Modifier.height(24.dp))
         }
     }
 }
 
 @Composable
+private fun Field(value: String, onChange: (String) -> Unit, label: String) {
+    OutlinedTextField(
+        value = value, onValueChange = onChange, label = { Text(label) },
+        modifier = Modifier.fillMaxWidth(), singleLine = true,
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedTextColor = Color.White, unfocusedTextColor = Color.White,
+            focusedBorderColor = Purple, unfocusedBorderColor = Muted,
+            focusedLabelColor = Purple, unfocusedLabelColor = Muted,
+            cursorColor = Purple
+        )
+    )
+}
+
+@Composable
 private fun Metric(label: String, value: String) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 5.dp),
-        horizontalArrangement = Arrangement.SpaceBetween) {
-        Text(label, color = Muted, fontSize = 14.sp)
-        Text(value, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+    Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+        Text(label, color = Muted, fontSize = 13.sp)
+        Text(value, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
     }
 }
 
-private fun runProbe(address: String): ProbeResult {
-    var connection: HttpURLConnection? = null
+private fun testProxy(host: String, port: Int, downloadUrl: String, uploadUrl: String?): ProxyTest {
+    val proxy = Proxy(Proxy.Type.HTTP, InetSocketAddress(host, port))
+    var conn: HttpURLConnection? = null
     val start = System.nanoTime()
     return try {
-        connection = (URL(address).openConnection() as HttpURLConnection).apply {
+        conn = (URL(downloadUrl).openConnection(proxy) as HttpURLConnection).apply {
             requestMethod = "GET"
-            connectTimeout = 8000
-            readTimeout = 15000
-            instanceFollowRedirects = false
-            setRequestProperty("User-Agent", "PixAI-Proxy-Finder/1.0")
+            connectTimeout = 10000
+            readTimeout = 20000
+            instanceFollowRedirects = true
+            setRequestProperty("User-Agent", "PixAI-Proxy-Finder/1.1")
         }
-        val code = connection.responseCode
+        val code = conn.responseCode
         val latency = (System.nanoTime() - start) / 1_000_000
-        val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+        if (code !in 200..299) {
+            return ProxyTest(latency, 0.0, 0, null, code, "پراکسی پاسخ موفق نداد: HTTP $code")
+        }
         var total = 0L
-        val buffer = ByteArray(16 * 1024)
         val downloadStart = System.nanoTime()
-        stream?.use { input ->
-            while (true) {
-                val count = input.read(buffer)
-                if (count < 0) break
-                total += count
-                // Limit a single measurement to 8 MiB.
-                if (total >= 8L * 1024 * 1024) break
+        conn.inputStream.use { input ->
+            val buffer = ByteArray(32 * 1024)
+            while (total < 10L * 1024 * 1024) {
+                val n = input.read(buffer)
+                if (n < 0) break
+                total += n
             }
         }
-        val seconds = ((System.nanoTime() - downloadStart).coerceAtLeast(1L)) / 1_000_000_000.0
-        val mbps = if (total > 0) (total * 8.0 / 1_000_000.0) / seconds else 0.0
-        ProbeResult(address, latency, mbps, total, code in 200..299,
-            if (code in 200..299) "HTTP $code" else "پاسخ HTTP: $code")
+        val downloadSeconds = max((System.nanoTime() - downloadStart) / 1_000_000_000.0, 0.001)
+        val downMbps = total * 8.0 / 1_000_000.0 / downloadSeconds
+        conn.disconnect()
+        conn = null
+
+        val upMbps = if (uploadUrl != null) {
+            val upConn = URL(uploadUrl).openConnection(proxy) as HttpURLConnection
+            try {
+                upConn.requestMethod = "POST"
+                upConn.connectTimeout = 10000
+                upConn.readTimeout = 20000
+                upConn.doOutput = true
+                upConn.setFixedLengthStreamingMode(512 * 1024)
+                upConn.setRequestProperty("Content-Type", "application/octet-stream")
+                val payload = ByteArray(16 * 1024) { 0x41 }
+                val upStart = System.nanoTime()
+                upConn.outputStream.use { out ->
+                    repeat(32) { out.write(payload) }
+                    out.flush()
+                }
+                val upCode = upConn.responseCode
+                val elapsed = max((System.nanoTime() - upStart) / 1_000_000_000.0, 0.001)
+                if (upCode in 200..299) (512 * 1024 * 8.0 / 1_000_000.0) / elapsed else null
+            } finally { upConn.disconnect() }
+        } else null
+
+        ProxyTest(latency, downMbps, total, upMbps, code,
+            if (upMbps == null && uploadUrl != null) "دانلود موفق بود؛ endpoint آپلود پاسخ موفق نداد." else "تست از مسیر پراکسی انجام شد.")
     } catch (e: Exception) {
-        ProbeResult(address, (System.nanoTime() - start) / 1_000_000, 0.0, 0, false,
-            "خطا: ${e.message ?: "اتصال برقرار نشد"}")
-    } finally {
-        connection?.disconnect()
-    }
+        ProxyTest((System.nanoTime() - start) / 1_000_000, 0.0, 0, null, -1,
+            "اتصال از مسیر پراکسی ناموفق بود: ${e.message ?: "خطای شبکه"}")
+    } finally { conn?.disconnect() }
+}
+
+private fun buildV2RayConfig(host: String, port: Int): String {
+    val dnsHosts = JSONObject()
+        .put("domain:googleapis.cn", "googleapis.com")
+        .put("dns.alidns.com", JSONArray().put("223.5.5.5").put("223.6.6.6"))
+        .put("one.one.one.one", JSONArray().put("1.1.1.1").put("1.0.0.1"))
+        .put("dns.google", JSONArray().put("8.8.8.8").put("8.8.4.4"))
+        .put("dns.quad9.net", JSONArray().put("9.9.9.9").put("149.112.112.112"))
+
+    val dns = JSONObject()
+        .put("hosts", dnsHosts)
+        .put("servers", JSONArray().put("1.1.1.1").put("8.8.8.8"))
+
+    val socksSettings = JSONObject()
+        .put("auth", "noauth").put("udp", true).put("userLevel", 8)
+
+    val socksInbound = JSONObject()
+        .put("listen", "127.0.0.1").put("port", 10808).put("protocol", "socks")
+        .put("settings", socksSettings)
+        .put("sniffing", JSONObject().put("enabled", true).put("destOverride", JSONArray().put("http").put("tls")))
+        .put("tag", "socks")
+
+    val httpServer = JSONObject().put("address", host).put("port", port)
+    val httpOutbound = JSONObject()
+        .put("protocol", "http")
+        .put("settings", JSONObject().put("servers", JSONArray().put(httpServer)))
+        .put("streamSettings", JSONObject().put("network", "tcp"))
+        .put("tag", "proxy")
+
+    val direct = JSONObject().put("protocol", "freedom")
+        .put("settings", JSONObject().put("domainStrategy", "UseIP")).put("tag", "direct")
+    val block = JSONObject().put("protocol", "blackhole")
+        .put("settings", JSONObject().put("response", JSONObject().put("type", "http"))).put("tag", "block")
+
+    val rules = JSONArray()
+        .put(JSONObject().put("type", "field").put("ip", JSONArray().put("geoip:private")).put("outboundTag", "direct"))
+        .put(JSONObject().put("type", "field").put("domain", JSONArray().put("geosite:private")).put("outboundTag", "direct"))
+        .put(JSONObject().put("type", "field").put("network", "udp").put("port", "443").put("outboundTag", "block"))
+
+    return JSONObject()
+        .put("remarks", "PixAI HTTP Proxy")
+        .put("dns", dns)
+        .put("inbounds", JSONArray().put(socksInbound))
+        .put("log", JSONObject().put("loglevel", "warning"))
+        .put("outbounds", JSONArray().put(httpOutbound).put(direct).put(block))
+        .put("routing", JSONObject().put("domainStrategy", "AsIs").put("rules", rules))
+        .toString(2)
 }
