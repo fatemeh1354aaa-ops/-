@@ -1,0 +1,1 @@
+APK build workflow is configured at .github/workflows/build-pixai.yml. Open the Actions tab and select Build PixAI Proxy Finder APK.
